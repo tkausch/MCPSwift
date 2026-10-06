@@ -15,6 +15,8 @@ The server exposes read-only inspection tools plus reversible cleanup actions. A
 | `list_time_machine_backups` | read-only | Local APFS Time Machine snapshots per volume |
 | `move_to_trash` | destructive | Moves a path to the Trash — **dry run unless `confirm: true`** |
 | `delete_time_machine_backup` | destructive | Deletes a local Time Machine snapshot — **dry run unless `confirm: true`** |
+| `prune_container_images` | destructive | Removes all unused images via `container image prune --all` — **dry run unless `confirm: true`** |
+| `shutdown_simulators` | mutating | Shuts down all booted Xcode simulators via `xcrun simctl shutdown all` (data is kept) |
 
 ## Requirements
 
@@ -64,8 +66,8 @@ Use `--scope project` to write a checked-in `.mcp.json`. Inside a session, `/mcp
 
 ## Safety
 
-- Read-only tools only run `df`, `du`, `find` and `stat`; they never modify anything.
-- `move_to_trash` is the only mutating tool: dry-run by default, constrained to the user's home directory, and uses the Trash rather than permanent deletion.
+- Read-only tools only run `df`, `du`, `find`, `stat` and `tmutil listlocalsnapshots`; they never modify anything.
+- Destructive tools are dry-run by default. `move_to_trash` is constrained to the user's home directory and uses the Trash rather than permanent deletion.
 - No tool uses `sudo`; everything runs with the launching user's permissions.
 
 ## Development

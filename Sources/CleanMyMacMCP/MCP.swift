@@ -20,7 +20,7 @@ struct HelloWorldServer {
     static func createServer() -> Server {
         return Server(
             name: "cleanmymac-mcp",
-            version: "2.0.0",
+            version: "2.1.0",
             capabilities: .init(
                 tools: .init(listChanged: true)
             )
@@ -172,6 +172,38 @@ struct HelloWorldServer {
                     "required": .array([.string("snapshot_date")])
                 ]),
                 annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false)
+            ),
+            Tool(
+                name: "prune_container_images",
+                description: """
+                Removes all unused images from Apple's `container` CLI image store \
+                (`container image prune --all`), not just dangling ones. Images are \
+                re-pulled on demand. DRY RUN BY DEFAULT: without "confirm": true it \
+                only lists the current images. Pass "confirm": true to prune.
+                """,
+                inputSchema: .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "confirm": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Set true to perform the prune. Omitted/false = dry run.")
+                        ])
+                    ])
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false)
+            ),
+            Tool(
+                name: "shutdown_simulators",
+                description: """
+                Shuts down every booted iOS/watchOS/tvOS/visionOS simulator \
+                (`xcrun simctl shutdown all`). Simulator data is kept; this only \
+                frees the memory and CPU they use. Quit Xcode's Simulator app first \
+                for a clean shutdown.
+                """,
+                inputSchema: .object([
+                    "type": .string("object")
+                ]),
+                annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false)
             )
         ]
     }
@@ -195,6 +227,10 @@ struct HelloWorldServer {
                 return await executeListTimeMachineBackupsTool(params: params)
             case "delete_time_machine_backup":
                 return await executeDeleteTimeMachineBackupTool(params: params)
+            case "prune_container_images":
+                return await executePruneContainerImagesTool(params: params)
+            case "shutdown_simulators":
+                return await executeShutdownSimulatorsTool()
             default:
                 return .init(
                     content: [.text("Unknown tool: \(params.name)")],
@@ -457,6 +493,65 @@ struct HelloWorldServer {
         case let .failure(text):
             return errorResult("Failed to delete snapshot \(snapshotDate): \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+    }
+
+    static func executePruneContainerImagesTool(params: CallTool.Parameters) async -> CallTool.Result {
+        guard let container = containerExecutable() else {
+            return errorResult("Apple's `container` CLI was not found (looked in /usr/local/bin and /opt/homebrew/bin).")
+        }
+
+        let confirm = params.arguments?["confirm"]?.boolValue ?? false
+        guard confirm else {
+            let listing: String
+            switch await runProcess(executable: container, arguments: ["image", "list"]) {
+            case let .success(text): listing = text
+            case let .failure(text): return errorResult("Failed to list container images: \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+            }
+            return .init(content: [.text("""
+            DRY RUN — nothing was pruned.
+            Would run: container image prune --all
+            Every image not used by a container would be removed. Current images:
+
+            \(listing.trimmingCharacters(in: .whitespacesAndNewlines))
+
+            Re-run with "confirm": true to prune.
+            """)], isError: false)
+        }
+
+        return await runCommand(
+            executable: container,
+            arguments: ["image", "prune", "--all"],
+            errorMessage: "Error running container image prune"
+        )
+    }
+
+    static func executeShutdownSimulatorsTool() async -> CallTool.Result {
+        var booted = ""
+        if case let .success(text) = await runProcess(
+            executable: "/usr/bin/xcrun",
+            arguments: ["simctl", "list", "devices", "booted"]
+        ) {
+            booted = text
+                .split(separator: "\n")
+                .filter { $0.contains("(Booted)") }
+                .map { "    " + $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+        }
+
+        switch await runProcess(executable: "/usr/bin/xcrun", arguments: ["simctl", "shutdown", "all"]) {
+        case .success:
+            let detail = booted.isEmpty ? "No simulators were booted." : "Shut down:\n\(booted)"
+            return .init(content: [.text("All simulators shut down.\n\(detail)")], isError: false)
+        case let .failure(text):
+            return errorResult("Failed to shut down simulators: \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+    }
+
+    /// Location of Apple's `container` CLI. GUI-launched MCP hosts often lack
+    /// /usr/local/bin in PATH, so check the known install locations directly.
+    static func containerExecutable() -> String? {
+        ["/usr/local/bin/container", "/opt/homebrew/bin/container"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// Extracts a `YYYY-MM-DD-HHMMSS` snapshot date from a `tmutil listlocalsnapshots`
